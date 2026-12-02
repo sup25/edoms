@@ -17,6 +17,7 @@ import { startPaymentSuccessEventService } from "./handler/handlePaymentSuccessE
 import { startProductStockInitializationEventService } from "./handler/handleProductStockInitializationEvent";
 import { startProductStockDeletionEventService } from "./handler/handleStockDeleteEvent";
 import { startPaymentFailureEventService } from "./handler/handlePaymentFailure.Event";
+import { startOrderCancelledEventService } from "./handler/handleOrderCancelledEvent";
 import { closeBroker } from "./rabbitmq/connection";
 import ProcessedEvent from "./model/processedEvent.model";
 import OutboxEvent from "./model/outbox.model";
@@ -68,6 +69,7 @@ startPaymentSuccessEventService();
 startProductStockInitializationEventService();
 startProductStockDeletionEventService();
 startPaymentFailureEventService();
+startOrderCancelledEventService();
 
 /*
  * Correlation first: anything mounted above it logs without a correlationId,

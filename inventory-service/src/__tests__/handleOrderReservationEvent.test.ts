@@ -4,6 +4,7 @@ import { publishToOutbox } from "../rabbitmq/outbox";
 import { processOnce } from "../utils/idempotency";
 import OrderReservation from "../model/orderReservation.model";
 import sequelize from "../config/db";
+import { isOrderCancelled, lockOrder } from "../utils/orderCancellation";
 
 // Explicit factories: an automock would load the real module first, and
 // Sequelize's Model.init() blows up without a live connection.
@@ -32,6 +33,10 @@ jest.mock("../utils/logger", () => ({
   default: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 jest.mock("../utils/idempotency", () => ({ processOnce: jest.fn() }));
+jest.mock("../utils/orderCancellation", () => ({
+  lockOrder: jest.fn().mockResolvedValue(undefined),
+  isOrderCancelled: jest.fn().mockResolvedValue(false),
+}));
 
 const mockedPublish = publishToOutbox as jest.Mock;
 const mockedProcessOnce = processOnce as jest.Mock;
@@ -78,8 +83,12 @@ const publishedOf = (type: string) =>
 
 const mockedTransaction = sequelize.transaction as unknown as jest.Mock;
 
+const mockedIsCancelled = isOrderCancelled as jest.Mock;
+const mockedLockOrder = lockOrder as jest.Mock;
+
 beforeEach(() => {
   jest.clearAllMocks();
+  mockedIsCancelled.mockResolvedValue(false);
   mockedUpsert.mockResolvedValue([{}, true]);
   // The reservation-failed path opens its own transaction (the reservation one
   // has already rolled back), so the mock has to actually run the callback.
@@ -191,5 +200,24 @@ describe("handleOrderReservationEvent", () => {
     await expect(
       handleOrderReservationEvent({ orderId: 14, items: [{ productId: 1, quantity: 1 }] }, META)
     ).rejects.toThrow("db down");
+  });
+
+  it("reserves nothing for an order that was cancelled while the event waited", async () => {
+    runWork();
+    mockedIsCancelled.mockResolvedValue(true);
+    mockedQuery.mockResolvedValue([{ productId: 1 }]);
+
+    await handleOrderReservationEvent(
+      { orderId: 20, items: [{ productId: 1, quantity: 2, price: 5 }] },
+      META
+    );
+
+    // Checked under the order's lock, in the reservation transaction.
+    expect(mockedLockOrder).toHaveBeenCalledWith(20, RESERVATION_TX);
+    expect(mockedIsCancelled).toHaveBeenCalledWith(20, RESERVATION_TX);
+    expect(mockedQuery).not.toHaveBeenCalled(); // no stock decrement
+    expect(mockedUpsert).not.toHaveBeenCalled();
+    // Above all, no inventory.order.reserved: that is what payment charges on.
+    expect(mockedPublish).not.toHaveBeenCalled();
   });
 });

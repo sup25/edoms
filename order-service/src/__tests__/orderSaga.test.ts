@@ -126,9 +126,11 @@ describe("saga timeout", () => {
 
     expect(cancelled).toBe(1);
     expect(stale.update).toHaveBeenCalledWith({ status: "cancelled" }, expect.anything());
-    // Inventory must hear about it, or it holds the stock forever.
+    // Inventory and payment must hear about it: inventory to release the
+    // stock, both to refuse an order.created / order.reserved that arrives
+    // late. inventory.reservation.failed reached neither of them.
     expect(mockedOutbox).toHaveBeenCalledWith(
-      expect.stringContaining("reservation.failed"),
+      "order.cancelled",
       expect.objectContaining({ orderId: 1, reason: "saga_timeout" }),
       expect.anything()
     );

@@ -75,6 +75,12 @@ export const orderCreatedSchema = z.object({
   createdAt: isoTimestamp.optional(),
 });
 
+export const orderCancelledSchema = z.object({
+  orderId: positiveInt,
+  reason: z.string().optional(),
+  cancelledAt: isoTimestamp.optional(),
+});
+
 export const stockReservedSchema = z.object({
   productId: positiveInt,
   orderId: positiveInt.optional(),
@@ -148,6 +154,7 @@ export const PAYLOAD_SCHEMA: Record<EventType, z.ZodTypeAny> = {
   [EventType.PRODUCT_UPDATED]: productUpdatedSchema,
   [EventType.PRODUCT_DELETED]: productDeletedSchema,
   [EventType.ORDER_CREATED]: orderCreatedSchema,
+  [EventType.ORDER_CANCELLED]: orderCancelledSchema,
   [EventType.STOCK_RESERVED]: stockReservedSchema,
   [EventType.ORDER_RESERVED]: orderReservedSchema,
   [EventType.STOCK_UPDATED]: stockUpdatedSchema,
