@@ -4,7 +4,7 @@ import { subscribeEvent } from "../rabbitmq/subscriber";
 import { publishToOutbox } from "../rabbitmq/outbox";
 import { processPaymentAndStoreDetailsService } from "../service";
 import Payment from "../model/payment.model";
-import { TPaymentResponse } from "../types";
+import { isOrderCancelled, lockOrder } from "../utils/orderCancellation";
 import logger from "../utils/logger";
 
 interface OrderReservedEvent {
@@ -59,17 +59,6 @@ export async function handleOrderReservedEvent(
 
   const orderIdStr = String(orderId);
 
-  // Skip an order that already has a payment. The reservation event can be
-  // redelivered, and the HTTP endpoint may have been used in the meantime.
-  const existing = await Payment.findOne({ where: { orderId: orderIdStr } });
-  if (existing) {
-    logger.info(
-      `Order ${orderId} already has payment ${existing.paymentId} ` +
-        `(${existing.status}); not charging again`
-    );
-    return;
-  }
-
   /*
    * Prices ride on the event, so there is no callback to order-service here.
    * processPaymentAndStoreDetailsService takes productId and price as strings
@@ -81,26 +70,57 @@ export async function handleOrderReservedEvent(
     price: String(item.price),
   }));
 
-  logger.info(`Charging order ${orderId} (${chargeItems.length} item(s))`, {
-    correlationId: meta?.correlationId,
+  /*
+   * The checks and the charge run under the order's lock, held for the whole
+   * Stripe call, so an order.cancelled handled at the same moment has to take
+   * its turn (see utils/orderCancellation). The transaction holds nothing but
+   * that lock; the payment row is written by the service on its own.
+   */
+  const result = await connectdb.transaction(async (transaction) => {
+    await lockOrder(orderId, transaction);
+
+    // The order timed out while this event waited - usually because payment
+    // was down. The customer has been told it is cancelled; do not charge.
+    if (await isOrderCancelled(orderId, transaction)) {
+      logger.warn(`Order ${orderId} was cancelled before it could be charged; not charging`, {
+        correlationId: meta?.correlationId,
+      });
+      return null;
+    }
+
+    // Skip an order that already has a payment. The reservation event can be
+    // redelivered, and the HTTP endpoint may have been used in the meantime.
+    const existing = await Payment.findOne({ where: { orderId: orderIdStr }, transaction });
+    if (existing) {
+      logger.info(
+        `Order ${orderId} already has payment ${existing.paymentId} ` +
+          `(${existing.status}); not charging again`
+      );
+      return null;
+    }
+
+    logger.info(`Charging order ${orderId} (${chargeItems.length} item(s))`, {
+      correlationId: meta?.correlationId,
+    });
+
+    try {
+      return await processPaymentAndStoreDetailsService(
+        orderIdStr,
+        String(event.userId ?? ""),
+        chargeItems
+      );
+    } catch (error: unknown) {
+      /*
+       * A thrown error is infrastructure (Stripe unreachable, DB down), not a
+       * declined card. Rethrow so the subscriber retries and eventually
+       * dead-letters, rather than failing the order over a transient fault.
+       */
+      logger.error(`Charging order ${orderId} threw`, error);
+      throw error;
+    }
   });
 
-  let result: TPaymentResponse;
-  try {
-    result = await processPaymentAndStoreDetailsService(
-      orderIdStr,
-      String(event.userId ?? ""),
-      chargeItems
-    );
-  } catch (error: unknown) {
-    /*
-     * A thrown error is infrastructure (Stripe unreachable, DB down), not a
-     * declined card. Rethrow so the subscriber retries and eventually
-     * dead-letters, rather than failing the order over a transient fault.
-     */
-    logger.error(`Charging order ${orderId} threw`, error);
-    throw error;
-  }
+  if (!result) return;
 
   const eventType =
     result.status === "success"

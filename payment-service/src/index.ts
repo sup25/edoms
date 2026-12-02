@@ -12,6 +12,7 @@ import { closeBroker } from "./rabbitmq/connection";
 import OutboxEvent from "./model/outbox.model";
 import { startOutboxRelay, stopOutboxRelay } from "./rabbitmq/outbox";
 import { startOrderReservedEventService } from "./handler/handleOrderReservedEvent";
+import { startOrderCancelledEventService } from "./handler/handleOrderCancelledEvent";
 import {
   correlationMiddleware,
   healthHandler,
@@ -48,6 +49,7 @@ const app = express();
     startQueueMonitor();
     // Payment now reacts to reservations instead of waiting for a client.
     startOrderReservedEventService();
+    startOrderCancelledEventService();
   } catch (error) {
     logger.error("Error:", error);
     process.exit(1);

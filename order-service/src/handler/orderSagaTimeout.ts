@@ -16,9 +16,16 @@ import logger from "../utils/logger";
  * chain, it also has to own the case where the chain stops.
  *
  * An order stuck in `pending` or `reserved` past the deadline is cancelled and
- * `order.cancelled` is published, so inventory releases any stock it is
- * holding. `paid` is deliberately NOT expired: money has changed hands, and
- * that needs a human, not a timer.
+ * `order.cancelled` is published. Inventory releases any stock it is holding
+ * and refuses to reserve for the order later; payment refuses to charge it.
+ * `paid` is deliberately NOT expired: money has changed hands, and that needs
+ * a human, not a timer.
+ *
+ * This used to publish `inventory.reservation.failed`, which only
+ * order-service listens to. Inventory never heard about the cancellation, so a
+ * `reserved` order's stock stayed held for good - and an `order.created` still
+ * waiting in inventory's queue was reserved and CHARGED after the customer had
+ * already been told the order was cancelled.
  */
 
 const TIMEOUT_MS = Number(process.env.SAGA_TIMEOUT_MS || 5 * 60 * 1000);
@@ -61,11 +68,11 @@ export async function expireStaleOrders(now: Date = new Date()): Promise<number>
         await fresh.update({ status: "cancelled" }, { transaction });
 
         await publishToOutbox(
-          EventType.RESERVATION_FAILED,
+          EventType.ORDER_CANCELLED,
           {
             orderId: order.id,
             reason: "saga_timeout",
-            failedAt: new Date().toISOString(),
+            cancelledAt: new Date().toISOString(),
           },
           transaction
         );

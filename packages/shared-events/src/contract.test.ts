@@ -41,6 +41,16 @@ describe("event catalogue", () => {
     expect(canonicalEventType("nonsense")).toBeUndefined();
   });
 
+  it("publishes order.cancelled on the order exchange and requires an orderId", () => {
+    expect(EXCHANGE_FOR[EventType.ORDER_CANCELLED]).toBe(Exchange.ORDER);
+    expect(() =>
+      validatePayload(EventType.ORDER_CANCELLED, { orderId: 7, reason: "saga_timeout" })
+    ).not.toThrow();
+    expect(() => validatePayload(EventType.ORDER_CANCELLED, { reason: "saga_timeout" })).toThrow(
+      EventContractError
+    );
+  });
+
   it("keeps inventory events on the inventory exchange", () => {
     expect(EXCHANGE_FOR[EventType.RESERVATION_RELEASED]).toBe(Exchange.INVENTORY);
     expect(EXCHANGE_FOR[EventType.RESERVATION_CONFIRMED]).toBe(Exchange.INVENTORY);

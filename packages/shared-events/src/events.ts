@@ -14,6 +14,9 @@ export const EventType = {
   PRODUCT_DELETED: "product.deleted",
 
   ORDER_CREATED: "order.created",
+  // The saga timed out. Inventory releases any stock it holds for the order
+  // and refuses a late reservation; payment refuses a late charge.
+  ORDER_CANCELLED: "order.cancelled",
 
   STOCK_RESERVED: "inventory.stock.reserved",
   // Per ORDER, not per product. This is what payment reacts to, which is what
@@ -53,6 +56,7 @@ export const EXCHANGE_FOR: Record<EventType, Exchange> = {
   [EventType.PRODUCT_DELETED]: Exchange.PRODUCT,
 
   [EventType.ORDER_CREATED]: Exchange.ORDER,
+  [EventType.ORDER_CANCELLED]: Exchange.ORDER,
 
   [EventType.STOCK_RESERVED]: Exchange.INVENTORY,
   [EventType.ORDER_RESERVED]: Exchange.INVENTORY,

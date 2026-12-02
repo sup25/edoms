@@ -74,6 +74,7 @@ listing every key by hand.
 | `product.updated` | product | order → invalidates `product:<id>` cache | `{id, name?, price?, slug?}` |
 | `product.deleted` | product | inventory → deletes stock + reservations<br>order → invalidates cache | `{id}` |
 | `order.created` | order | inventory → reserves stock | `{orderId, userId?, items[], status?, totalAmount?, createdAt?}` |
+| `order.cancelled` | order (saga timeout) | inventory → releases stock, refuses a late reservation<br>payment → refuses a late charge | `{orderId, reason?, cancelledAt?}` |
 | `inventory.stock.reserved` | inventory | product → refreshes Redis cache | `{productId, orderId?, quantity?}` |
 | `inventory.order.reserved` | inventory | **payment → charges the order**<br>order → marks `reserved` | `{orderId, userId?, items[{productId, quantity, price, name?}], reservedAt?}` |
 | `inventory.stock.updated` | inventory | product → invalidates stock cache | `{productId, stock}` |
@@ -164,6 +165,8 @@ insufficient stock:
 
 nothing arrives before the deadline:
    saga timeout worker ......................... order: cancelled
+   '--> order.cancelled ........................ inventory: releases stock
+                                                 payment: will not charge
 ```
 
 One `correlationId` runs through the whole chain. Before Phase 5 it broke in
@@ -192,11 +195,34 @@ Now:
 An async saga has no natural failure: if an event is lost or a consumer never
 returns, the order simply waits. A worker in order-service sweeps every 30
 seconds and cancels anything in `pending` or `reserved` past
-`SAGA_TIMEOUT_MS` (default 5 minutes), publishing
-`inventory.reservation.failed` so inventory releases the stock it is holding.
+`SAGA_TIMEOUT_MS` (default 5 minutes), publishing `order.cancelled`.
+
+Inventory and payment both record the cancelled order id (`cancelled_orders`
+in each database) and act on it:
+
+- **inventory** releases any `pending` reservation for the order, and refuses
+  an `order.created` that arrives after the cancellation
+- **payment** refuses to charge an `inventory.order.reserved` that arrives
+  after the cancellation
+
+The late-arrival case is the common one, not an edge case: the usual reason an
+order times out is that the next service was down, so its event is still
+sitting in that service's queue when the cancellation goes out. Each service
+takes a per-order Postgres advisory lock around both handlers, so a
+cancellation and a reservation (or a charge) for the same order take turns
+instead of each checking before the other has committed. Payment holds the
+lock across the Stripe call.
+
+Until this was fixed the worker published `inventory.reservation.failed`,
+which only order-service consumes. A cancelled `reserved` order kept its stock
+held for good, and a queued `order.created` was still reserved and charged
+after the customer had been told the order was cancelled.
 
 `paid` is deliberately never expired. Money has changed hands, and that needs
-a human rather than a timer.
+a human rather than a timer. The one remaining way to cancel a charged order
+is a charge that completes just before the cancellation reaches payment while
+order-service has not yet heard `payment.succeeded`. Payment logs that as an
+error for a human to refund; inventory will have released the stock.
 
 ## Prices are required
 

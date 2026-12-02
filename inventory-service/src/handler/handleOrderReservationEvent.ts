@@ -5,6 +5,7 @@ import { EventType } from "@edoms/shared-events";
 import { publishToOutbox } from "../rabbitmq/outbox";
 import { subscribeEvent } from "../rabbitmq/subscriber";
 import { processOnce } from "../utils/idempotency";
+import { isOrderCancelled, lockOrder } from "../utils/orderCancellation";
 import type { EventMeta } from "../rabbitmq/subscriber";
 import logger from "../utils/logger";
 
@@ -54,10 +55,24 @@ export async function handleOrderReservationEvent(
   // Collected inside the transaction, acted on after it commits.
   let shortfall: { productId: number; requested: number } | null = null;
   let reserved: OrderItem[] = [];
+  let alreadyCancelled = false;
 
   await processOnce(CONSUMER, EventType.ORDER_CREATED, meta, async (transaction) => {
     shortfall = null;
     reserved = [];
+    alreadyCancelled = false;
+
+    /*
+     * The order may have timed out while this event waited in the queue -
+     * typically because inventory itself was down. Reserving now would hold
+     * stock for a cancelled order and send payment off to charge it. The lock
+     * makes this check and an incoming order.cancelled take turns.
+     */
+    await lockOrder(orderId, transaction);
+    if (await isOrderCancelled(orderId, transaction)) {
+      alreadyCancelled = true;
+      return; // commits the ledger entry, so a redelivery is skipped too
+    }
 
     for (const item of items) {
       const { productId, quantity } = item;
@@ -128,6 +143,13 @@ export async function handleOrderReservationEvent(
     }
     throw error;
   });
+
+  if (alreadyCancelled) {
+    logger.warn(
+      `Order ${orderId} was cancelled before its reservation ran; nothing reserved`
+    );
+    return;
+  }
 
   if (shortfall) {
     const detail = shortfall as { productId: number; requested: number };
